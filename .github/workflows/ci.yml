@@ -18,8 +18,18 @@ jobs:
         uses: actions/setup-go@v5
         with:
           go-version: "1.21"
+      - name: gofmt check
+        run: |
+          unformatted="$(gofmt -l .)"
+          if [ -n "$unformatted" ]; then
+            echo "以下文件未格式化，请执行 gofmt -w .："
+            echo "$unformatted"
+            exit 1
+          fi
       - name: Build
         run: go build ./...
+      - name: Cross build (windows/amd64)
+        run: GOOS=windows GOARCH=amd64 go build ./...
       - name: Vet
         run: go vet ./...
       - name: Test (race detector)
@@ -42,9 +52,51 @@ jobs:
           while IFS= read -r -d '' f; do
             python -m py_compile "$f"
             found=1
-          done < <(find scripts examples -name "*.py" -print0)
+          done < <(find scripts examples android -name "*.py" -print0)
           if [ "$found" -eq 0 ]; then
-            echo "No .py files found under scripts/ or examples/."
+            echo "No .py files found under scripts/, examples/ or android/."
             exit 1
           fi
           echo "All Python files compiled successfully."
+
+  smoke-test:
+    name: pocketd smoke test
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: master
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Setup Go 1.21
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.21"
+      - name: Start pocketd and hit the API
+        run: |
+          set -e
+          go build -o /tmp/pocketd ./cmd/pocketd
+          /tmp/pocketd -listen 127.0.0.1:18080 -api-token smoke -state-file /tmp/registry.json &
+          PID=$!
+          trap 'kill $PID 2>/dev/null || true' EXIT
+          for i in $(seq 1 20); do
+            if curl -sf http://127.0.0.1:18080/api/v1/health >/dev/null; then break; fi
+            sleep 0.3
+          done
+          echo "health: $(curl -s http://127.0.0.1:18080/api/v1/health)"
+          # 未鉴权的写操作必须被拒绝
+          code=$(curl -s -o /dev/null -w '%{http_code}' -X POST \
+            http://127.0.0.1:18080/api/v1/nodes/register -d '{"id":"w1"}')
+          test "$code" = "401" || { echo "expected 401, got $code"; exit 1; }
+          curl -s -X POST http://127.0.0.1:18080/api/v1/nodes/register \
+            -H 'X-Pocket-Token: smoke' -H 'Content-Type: application/json' \
+            -d '{"id":"w1","addr":"127.0.0.1:50052","mem_total":1536,"mem_free":1400,"cpus":2,"capabilities":["cpu"]}' >/dev/null
+          curl -s -X POST http://127.0.0.1:18080/api/v1/plan \
+            -H 'X-Pocket-Token: smoke' -H 'Content-Type: application/json' \
+            -d '{"model_size_gb":0.5}' | tee /tmp/plan.json
+          grep -q '"enough":true' /tmp/plan.json
+          # 非法模型体积必须 400
+          code=$(curl -s -o /dev/null -w '%{http_code}' -X POST \
+            http://127.0.0.1:18080/api/v1/plan -H 'X-Pocket-Token: smoke' \
+            -H 'Content-Type: application/json' -d '{"model_size_gb":0}')
+          test "$code" = "400" || { echo "expected 400, got $code"; exit 1; }

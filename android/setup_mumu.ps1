@@ -1,4 +1,4 @@
-# Pocket-Cluster MuMu Android Worker 一键配置
+﻿# Pocket-Cluster MuMu Android Worker 一键配置
 # 前置：已编译 x86_64 的 llama-rpc-server 放在 android/ 目录下
 $ErrorActionPreference = 'Stop'
 $adb = 'adb'

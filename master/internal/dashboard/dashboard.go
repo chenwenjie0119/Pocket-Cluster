@@ -23,6 +23,7 @@ type row struct {
 	MemUsedPct   int
 	CPUs         int
 	Capabilities string
+	FailedReason string
 }
 
 // pageData 是仪表盘页面的全部渲染数据。
@@ -57,6 +58,7 @@ var page = template.Must(template.New("dashboard").Parse(`<!DOCTYPE html>
   .badge { padding:2px 10px; border-radius:999px; font-size:12px; }
   .badge.on { background:#14532d; color:#4ade80; border:1px solid #22c55e; }
   .badge.off { background:#7f1d1d; color:#fca5a5; border:1px solid #ef4444; }
+  .reason { color:#94a3b8; font-size:11px; margin-top:4px; max-width:220px; word-break:break-all; }
   .mem-bar { width:120px; height:8px; background:#2a3142; border-radius:4px; overflow:hidden; display:inline-block; vertical-align:middle; }
   .mem-fill { height:100%; background:#3b82f6; }
   .mem-text { color:#94a3b8; font-size:12px; margin-left:8px; }
@@ -74,7 +76,7 @@ var page = template.Must(template.New("dashboard").Parse(`<!DOCTYPE html>
   <tr><th>状态</th><th>ID</th><th>RPC 地址</th><th>架构</th><th>内存</th><th>CPU</th><th>能力</th></tr>
   {{range .Rows}}
   <tr>
-    <td>{{if .Online}}<span class="dot on"></span><span class="badge on">在线</span>{{else}}<span class="dot off"></span><span class="badge off">离线</span>{{end}}</td>
+    <td>{{if .Online}}<span class="dot on"></span><span class="badge on">在线</span>{{else}}<span class="dot off"></span><span class="badge off">离线</span>{{if .FailedReason}}<div class="reason">{{.FailedReason}}</div>{{end}}{{end}}</td>
     <td>{{.ID}}</td>
     <td>{{.Addr}}</td>
     <td>{{.Arch}}</td>
@@ -96,6 +98,8 @@ var page = template.Must(template.New("dashboard").Parse(`<!DOCTYPE html>
 
 // Handler 返回仪表盘 HTTP 处理器。
 // 使用注册表中的全部节点（含离线）渲染，并按 ID 排序保持展示稳定。
+// 在线/离线取自 registry.All() 归一化后的 Status（TTL 过期即离线），
+// 因此页面不会出现"调度已剔除、页面仍显示在线"的分裂。
 func Handler(reg *registry.Registry) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/" && r.URL.Path != "/dashboard" {
@@ -113,7 +117,7 @@ func Handler(reg *registry.Registry) http.HandlerFunc {
 				online++
 			}
 			usedPct := 0
-			if n.MemTotalMB > 0 && n.MemFreeMB > 0 {
+			if n.MemTotalMB > 0 {
 				usedPct = int((n.MemTotalMB - n.MemFreeMB) * 100 / n.MemTotalMB)
 				if usedPct < 0 {
 					usedPct = 0
@@ -139,6 +143,7 @@ func Handler(reg *registry.Registry) http.HandlerFunc {
 				MemUsedPct:   usedPct,
 				CPUs:         n.CPUs,
 				Capabilities: caps,
+				FailedReason: n.FailedReason,
 			})
 		}
 

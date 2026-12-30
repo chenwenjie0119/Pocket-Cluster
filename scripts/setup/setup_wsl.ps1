@@ -1,4 +1,4 @@
-# 检查/安装 WSL2 并应用 .wslconfig 内存限制
+﻿# 检查/安装 WSL2 并应用 .wslconfig 内存限制
 $ErrorActionPreference = 'Stop'
 
 Write-Host '[1/3] 检查 WSL 状态...'

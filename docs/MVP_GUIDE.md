@@ -93,7 +93,7 @@ docker stats --no-stream      # 确认内存未超限
    adb push llama-rpc-server /data/local/tmp/
    adb shell chmod +x /data/local/tmp/llama-rpc-server
    ```
-   > MuMu 12 是 x86_64 镜像，需用 x86_64 的 llama.cpp Android 构建（NDK 编译，-DANDROID_ABI=x86_64 -DLLAMA_RPC=ON）。
+   > MuMu 12 是 x86_64 镜像，需用 x86_64 的 llama.cpp Android 构建（NDK 编译，-DANDROID_ABI=x86_64 -DGGML_RPC=ON；旧版 llama.cpp 用 -DLLAMA_RPC=ON，产物分别为 ggml-rpc-server / llama-rpc-server）。
 4. 端口转发：
    ```powershell
    adb forward tcp:50054 tcp:50052
@@ -109,7 +109,7 @@ docker stats --no-stream      # 确认内存未超限
 ```powershell
 cd master
 go build -o pocketd.exe ./cmd/pocketd
-.\pocketd.exe --listen :8080
+.\pocketd.exe --listen 127.0.0.1:8080    # 默认值；跨机访问改成 0.0.0.0:8080 并加 --api-token
 ```
 
 验证：`curl http://127.0.0.1:8080/api/v1/health` 返回各节点状态。
@@ -142,7 +142,7 @@ llama-cli -m models/qwen2.5-1.5b-instruct-q4_k_m.gguf \
 
 | 维度 | Go | Rust |
 |---|---|---|
-| 编译体积 | ~8MB | ~3MB |
+| 编译体积 | ~10MB | ~3MB |
 | 运行时内存 | ~20MB | ~10MB |
 | 开发速度 | 极快（标准库 net/http 够用） | 慢（所有权/生命周期） |
 | 部署 | 单静态二进制 | 单静态二进制 |
@@ -234,6 +234,8 @@ huggingface-cli download Qwen/Qwen2.5-1.5B-Instruct-GGUF --include "*.gguf" --lo
 `scripts/monitor/memory_watchdog.ps1`：
 - 每 5 秒采样：Windows 总内存（WMI）、WSL2 内存（wsl free）、Docker 容器内存（docker stats）、MuMu 进程内存（Get-Process）。
 - 超 88% 自动降级（docker stop pocket-worker-2 → 停 MuMu worker）；超 93% 强停并桌面通知（[System.Windows.Forms.MessageBox] / BurntToast 可选）。
+- **内存回落自动恢复**：低于 `-RecoverPct`（默认 85%）并连续 `-ConfirmSamples`（默认 2）次确认后，逆序 `docker start` 启回被停的 worker、重新拉起 MuMu 内的 rpc-server；两次动作之间强制 `-ActionCooldownSec`（默认 30s）、两次恢复之间强制 `-RecoverCooldownSec`（默认 120s），85%~88% 之间是死区不动作，避免在阈值附近反复启停。
+- 状态落盘到 `%USERPROFILE%\.pocket-cluster\watchdog-state.json`，并上报 Master：`GET /api/v1/health` 的 `host` 字段、`GET /api/v1/host/state` 可见 `level / throttled / stopped / recovered_at`。
 - 日志写入 `%USERPROFILE%\.pocket-cluster\memory.log`，可配合计划任务开机自启。
 
 ### 6.2 Android 保活（MuMu 内节点不被杀）

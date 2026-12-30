@@ -2,7 +2,15 @@
 # - 2 个 Linux Worker（WSL2 Docker 后端），各限 1536m，禁止 swap 逃逸
 # - 可选 master 容器（profile: optional；默认不用，推荐原生跑）
 # 启动: cd docker && docker compose up -d --build
-version: "3.8"
+#
+# 两点重要说明：
+# 1) 不再声明 version 字段。Compose v2 规范（versionless）里 mem_limit / memswap_limit /
+#    cpus 才是受支持的服务级字段；沿用 version: "3.8" 属于旧 v3 语法，资源限制在部分
+#    compose 版本上会被忽略，使"容器 1536m 上限"（三层内存防线的第二层）静默失效。
+#    验证：docker stats --no-stream 的 LIMIT 列应为 1.536GiB，而不是宿主机总量。
+# 2) RPC 端口只绑定本机回环。llama.cpp RPC 本身没有鉴权，发布到 0.0.0.0 等于把推理/
+#    算力执行面开放给同网段任意主机。确需跨机访问时，把 127.0.0.1 改成 0.0.0.0，
+#    并自行在防火墙层限制来源 IP。
 
 services:
   worker-1:
@@ -18,7 +26,7 @@ services:
       RPC_HOST: "0.0.0.0"
       RPC_PORT: "50052"
     ports:
-      - "50052:50052"
+      - "127.0.0.1:50052:50052"
     networks:
       - pocket-net
 
@@ -35,7 +43,7 @@ services:
       RPC_HOST: "0.0.0.0"
       RPC_PORT: "50052"
     ports:
-      - "50053:50052"
+      - "127.0.0.1:50053:50052"
     networks:
       - pocket-net
 
@@ -46,8 +54,12 @@ services:
     container_name: pocket-master
     mem_limit: 512m
     restart: unless-stopped
+    environment:
+      # 容器内必须监听 0.0.0.0 才能被端口映射访问；宿主机侧仍只绑定 127.0.0.1
+      POCKET_TOKEN: "${POCKET_TOKEN:-}"
     ports:
-      - "8080:8080"
+      - "127.0.0.1:8080:8080"
+    command: ["-listen", "0.0.0.0:8080", "-state-file", ""]
     networks:
       - pocket-net
     profiles: ["optional"]

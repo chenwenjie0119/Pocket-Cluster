@@ -39,7 +39,8 @@
 
 - **控制面**：Master（Go，零第三方依赖）用 HTTP+JSON 管理节点注册、心跳、健康检查、调度建议。
 - **数据面**：直接用 llama.cpp 原生的 RPC 机制（`llama-rpc-server` + `--rpc` 参数），不需要自研张量切分协议。llama.cpp 负责层间张量并行，Master 只负责告诉客户端"连哪些节点、按什么比例切"。
-- **极简主义**：Master 编译后约 8MB、运行内存约 20MB；Worker 直接复用 llama.cpp 官方 rpc-server 二进制，零额外框架。
+- **极简主义**：Master 编译后约 10MB（Windows amd64 实测 10,090,496 字节，约 9.6MiB）、运行内存约 20MB；Worker 直接复用 llama.cpp 官方 rpc-server 二进制，零额外框架。
+- **默认安全**：控制面默认只监听 `127.0.0.1:8080`，跨机访问需显式 `--listen 0.0.0.0:8080`，并建议同时设置 `--api-token`（或环境变量 `POCKET_TOKEN`）。
 
 ## 快速开始（Windows 16GB 内存，30 分钟）
 
@@ -79,7 +80,7 @@ docs/        架构、MVP 指南、内存预算、排障
 
 | 组件 | 选型 | 理由 |
 |---|---|---|
-| Master | Go 1.21+，仅标准库 | 编译 8MB、内存 ~20MB、零依赖部署 |
+| Master | Go 1.21+，仅标准库 | 编译 ~10MB、内存 ~20MB、零依赖部署 |
 | Worker | llama.cpp rpc-server | 官方支持 RPC 张量并行，CPU 推理内存可控 |
 | 控制面协议 | HTTP + JSON | 跨平台、可调试、无代码生成负担 |
 | 数据面协议 | llama.cpp RPC (TCP :50052) | 官方实现，按层切分，局域网带宽友好 |
@@ -89,15 +90,23 @@ docs/        架构、MVP 指南、内存预算、排障
 
 - 宿主内存占用不得超过 90%（16GB 机器约 14.4GB）。
 - 三层限制：`.wslconfig memory=5GB` → 容器 `mem_limit=1536m` → 监控脚本 88%/93% 自动降级。
+- **回落自动恢复**：内存回落到 85% 以下并连续两次采样确认后，看门狗会把此前被停的 worker 自动启回（阈值、确认次数、冷却时间均可配置，见 docs/MEMORY_BUDGET.md），同时把状态上报 Master：`GET /api/v1/health` 的 `host` 字段与 `GET /api/v1/host/state` 可直接区分"主动降级"与"真故障"。
 - 详见 docs/MEMORY_BUDGET.md。
+
+## 控制面安全与端口
+
+- **默认只监听本机回环**：`pocketd` 默认 `--listen 127.0.0.1:8080`，同机外的请求无法访问控制面。
+- **显式放开的方式**（仅在需要跨机管理时使用）：`.\pocketd.exe --listen 0.0.0.0:8080 --api-token <你的令牌>`；Docker 部署则把 `docker/docker-compose.yml` 中的 `127.0.0.1:8080:8080` 改为 `0.0.0.0:8080:8080`，并自行在防火墙限制来源。
+- **鉴权**：设置 `--api-token`（或环境变量 `POCKET_TOKEN`）后，写接口需带 `X-Pocket-Token: <token>`（或 `?token=<token>`），Dashboard 也需凭 token 打开；仅 `GET /api/v1/health` 保持匿名，方便探针。
+- **不设 token 时**：任何能访问控制面的程序都可注册/标记节点失败，启动日志会打印安全告警。
 
 ## Roadmap
 
 - [x] MVP：单机模拟集群（Windows + Docker + MuMu，1 Master + 2/3 Worker）
-- [x] 张量切分比例自动计算（按节点可用内存 / CPU 核数）
+- [x] 张量切分比例自动计算（主体按节点空闲内存；内存相同时用 CPU 核数打破平局，`capabilities` 声明不含 `cpu` 的节点会被排除）
 - [ ] 真机 Android / 树莓派节点接入
 - [ ] 模型分片缓存与增量下发
-- [x] 失败节点自动剔除与任务重试
+- [x] 失败节点自动剔除（`failed` 节点不再进入 `-ts` 计划；失败后的重试由客户端负责，Master 不代跑任务，见 docs/FAILOVER.md）
 - [ ] iOS / macOS 节点（Metal 后端）
 
 ## License

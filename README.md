@@ -39,7 +39,8 @@
 
 - **Control plane**: Master (Go, zero third-party dependencies) manages node registration, heartbeats, health checks and scheduling suggestions over HTTP+JSON.
 - **Data plane**: use llama.cpp's native RPC mechanism (`llama-rpc-server` + `--rpc`) directly - no custom tensor-split protocol needed. llama.cpp handles layer-wise tensor parallelism; Master only tells the client "which nodes to connect and in what ratio."
-- **Minimalism**: Master compiles to ~8MB and uses ~20MB RAM; Workers reuse the official llama.cpp rpc-server binary with zero extra framework.
+- **Minimalism**: Master compiles to ~10MB (measured 10,090,496 bytes / ~9.6MiB on windows/amd64) and uses ~20MB RAM; Workers reuse the official llama.cpp rpc-server binary with zero extra framework.
+- **Secure by default**: the control plane binds to `127.0.0.1:8080` only; expose it deliberately with `--listen 0.0.0.0:8080` and set `--api-token` (or env `POCKET_TOKEN`).
 
 ## Quick Start (Windows 16GB RAM, 30 minutes)
 
@@ -79,7 +80,7 @@ docs/        Architecture, MVP guide, memory budget, troubleshooting
 
 | Component | Choice | Why |
 |---|---|---|
-| Master | Go 1.21+, stdlib only | 8MB binary, ~20MB RAM, zero-dependency deployment |
+| Master | Go 1.21+, stdlib only | ~10MB binary, ~20MB RAM, zero-dependency deployment |
 | Worker | llama.cpp rpc-server | Official RPC tensor parallelism; controlled CPU inference memory |
 | Control plane | HTTP + JSON | Cross-platform, debuggable, no codegen overhead |
 | Data plane | llama.cpp RPC (TCP :50052) | Official implementation, layer-wise split, LAN-bandwidth friendly |
@@ -89,15 +90,23 @@ docs/        Architecture, MVP guide, memory budget, troubleshooting
 
 - Host memory usage must never exceed 90% (~14.4GB on a 16GB machine).
 - Three layers of limits: `.wslconfig memory=5GB` -> container `mem_limit=1536m` -> monitoring scripts auto-degrade at 88%/93%.
+- **Auto-recovery**: once host memory falls back below 85% for two consecutive samples, the watchdog starts the workers it stopped (thresholds, confirmations and cooldowns are configurable, see docs/MEMORY_BUDGET.md) and reports the state to Master, so `host` in `GET /api/v1/health` (and `GET /api/v1/host/state`) tells you whether the cluster is throttled on purpose or actually broken.
 - See docs/MEMORY_BUDGET.md for details.
+
+## Control Plane Security & Ports
+
+- **Loopback only by default**: `pocketd` listens on `127.0.0.1:8080`, so nothing outside the host can reach the control plane.
+- **How to expose it on purpose** (only when you need cross-machine management): `.\pocketd.exe --listen 0.0.0.0:8080 --api-token <your-token>`; for Docker, change `127.0.0.1:8080:8080` to `0.0.0.0:8080:8080` in `docker/docker-compose.yml` and restrict the source in your firewall.
+- **Auth**: with `--api-token` (or env `POCKET_TOKEN`) set, write endpoints require `X-Pocket-Token: <token>` (or `?token=<token>`), and the Dashboard requires the token too; only `GET /api/v1/health` stays anonymous for probes.
+- **Without a token**: any program that can reach the control plane may register nodes or mark them failed; a security warning is printed at startup.
 
 ## Roadmap
 
 - [x] MVP: single-machine simulated cluster (Windows + Docker + MuMu, 1 Master + 2/3 Workers)
-- [x] Automatic tensor-split ratio calculation (based on per-node free memory / CPU cores)
+- [x] Automatic tensor-split ratio calculation (primarily per-node free memory; CPU cores break ties on equal memory, and nodes declaring `capabilities` without `cpu` are excluded)
 - [ ] Real Android / Raspberry Pi node onboarding
 - [ ] Model shard caching & incremental distribution
-- [x] Automatic removal of failed nodes & task retry
+- [x] Automatic removal of failed nodes (`failed` nodes are excluded from `-ts` plans; retrying work is the client's job - Master does not run jobs, see docs/FAILOVER.md)
 - [ ] iOS / macOS nodes (Metal backend)
 
 ## Author
